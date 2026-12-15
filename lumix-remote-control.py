@@ -17,6 +17,16 @@ debug = 1
 
 print("Bienvenue!\n")
 
+def response_ok(text): # Vérifie proprement qu'une réponse du boîtier indique un succès
+    body = text.strip()
+    # Réponses texte/plain, ex: "ok,GX8-1CF7E4,remote,encrypted"
+    # (on exige "ok," pour ne pas confondre avec "ok_under_research")
+    if body == "ok" or body.startswith("ok,"):
+        return True
+    # Réponses XML, ex: <camrply><result>ok</result></camrply>
+    m = re.search(r'<result>\s*(.*?)\s*</result>', text, re.DOTALL)
+    return bool(m) and m.group(1).strip() == "ok"
+
 def ssdp(): # Cette fonction permet de faire la requête M-SEARCH via le protocole SSDP
     print("Découverte UPnP en cours...\n")
     client = SSDPClient()
@@ -39,9 +49,12 @@ def peering(): # Cette fonction permet de faire l'appairage à l'appareil photo
         print("DEBUG -> Fonction peering : L'UDN de l'appareil photo est: " + udn.group())
         print("DEBUG -> Fonction peering : L'identifiant du client (value) est: " + client_id)
     r = requests.get('http://' + camera_ip_address.group() + ':80/cam.cgi?mode=accctrl&type=req_acc&value=' + client_id + '&value2=' + hostname) # On fait la requête d'appairage (value = identifiant du client, pas l'UDN du boîtier)
-    if "ok" in r.text:
+    if "ok_under_research" in r.text: # Le boîtier a reçu la demande mais attend une validation manuelle
+        print("Le boîtier attend une validation. Accepte la connexion sur l'écran de l'appareil photo, puis relance l'appairage.")
+        exit()
+    if response_ok(r.text):
         r = requests.get('http://' + camera_ip_address.group() + ':80/cam.cgi?mode=setsetting&type=device_name&value=' + hostname)
-        if "ok" in r.text:
+        if response_ok(r.text):
             print("Connexion réussie à l'appareil photo (" + camera_ip_address.group() + ") !\nRetour au menu principal\n")
     else:
         print("Connection error :\n" + r.text)
@@ -49,7 +62,7 @@ def peering(): # Cette fonction permet de faire l'appairage à l'appareil photo
 
 def capture():
     r = requests.get('http://' + camera_ip_address.group() + ':80/cam.cgi?mode=camcmd&value=capture')
-    if "ok" in r.text:
+    if response_ok(r.text):
         print("Capture réussie!")
     else:
         print("Capture échouée!")
