@@ -1,26 +1,49 @@
-import requests
-import time
-camera_ip_address = "192.168.54.1"
-udn = "<specify_udn>"
-hostname = "<specify_hostname>"
-choice = 0
+import requests # Module permettant de réaliser des requêtes HTTP
+import time # Module permettant d'utiliser la fonction sleep
+import re # Module permettant de faire des expressions régulières
+from ssdpy import SSDPClient # Module permettant de faire une découvert SSDP
 
-def peering():
-    r = requests.get('http://' + camera_ip_address + ':80/cam.cgi?mode=accctrl&type=req_acc&value=' + udn + '&value2=' + hostname)
+hostname = "mac"
+choice = 0
+debug = 1
+
+print("Bienvenue!\n")
+
+def ssdp(): # Cette fonction permet de faire la requête M-SEARCH via le protocole SSDP
+    print("Découverte UPnP en cours...\n")
+    client = SSDPClient()
+    devices = client.m_search("ssdp:all")
+    for device in devices:
+        if "Panasonic-UPnP-MW" in device.get("server"):
+            return device.get("location")
+    print("Pas d'appareil1 Lumix/Panasonic détecté! Fermeture du script...\nMerci de vérifier que la machine est bien connectée au Wi-Fi de l'appareil photo et réessayer.")
+    exit()
+
+def peering(): # Cette fonction permet de faire l'appairage à l'appareil photo
+    location = str(ssdp())
+    global camera_ip_address # On déclare la variable camera_ip_address globale, pour s'en service dans la fonction capture
+    camera_ip_address = re.search(r'(?<=http\:\/\/).*(?=\:\d)', location) # On utilise ici une expression régulière pour capturer l'adresse IP
+    r = requests.get(location) # On fait une requête pour récupérer le document XML de description UPnP
+    udn = re.search(r'(?<=<UDN>uuid:).*(?=</UDN>)', r.text) # On utilise ici une expression régulière pour capturer l'UDN de l'appareil photo contenu dans le document XML de description UPnP
+    if debug == 1:
+        print("DEBUG -> Fonction peering : L'URI du document XML de description UPnP est: " + str(location))
+        print("DEBUG -> Fonction peering : L'adresse IP de l'appareil photo est: " + camera_ip_address.group())
+        print("DEBUG -> Fonction peering : L'UDN de l'appareil photo est: " + udn.group())
+    r = requests.get('http://' + camera_ip_address.group() + ':80/cam.cgi?mode=accctrl&type=req_acc&value=' + udn.group() + '&value2=' + hostname) # On fait la requête d'appairage
     if "ok" in r.text:
-        r = requests.get('http://' + camera_ip_address + ':80/cam.cgi?mode=setsetting&type=device_name&value=' + hostname)
+        r = requests.get('http://' + camera_ip_address.group() + ':80/cam.cgi?mode=setsetting&type=device_name&value=' + hostname)
         if "ok" in r.text:
-            print("Connecion successfull")
+            print("Connexion réussie à l'appareil photo (" + camera_ip_address.group() + ") !\nRetour au menu principal\n")
     else:
         print("Connection error :\n" + r.text)
         exit()
 
 def capture():
-    r = requests.get('http://' + camera_ip_address + ':80/cam.cgi?mode=camcmd&value=capture')
+    r = requests.get('http://' + camera_ip_address.group() + ':80/cam.cgi?mode=camcmd&value=capture')
     if "ok" in r.text:
-        print("Capture successfull")
+        print("Capture réussie!")
     else:
-        print("Capture failed")
+        print("Capture échouée!")
 
 def intervalometer():
     time_period = input("Sur combien de temps voulez-vous réaliser les prises de vue? (en secondes)\n")
@@ -30,16 +53,21 @@ def intervalometer():
     iteration = time_period // interval
     i = 1
     print("Il y aura donc " + str(iteration) + " prises de vue\n")
-    while i <= iteration:
-        print("Prise de vue n°" + str(i) + " :")
-        #capture()
-        if i != iteration:
-            time.sleep(interval)
-        i = i + 1
-    print("\nPrises de vue terminées! Retour au menu principal\n")
+    choice = input("Voulez-vous continuer (0 pour non, 1 pour oui) ? Si oui, les prises de vue démarreront\n")
+    choice = int(choice)
+    if choice == 0 :
+        exit()
+    if choice == 1:
+        while i <= iteration:
+            print("Prise de vue n°" + str(i) + " :")
+            capture()
+            if i != iteration:
+                time.sleep(interval)
+            i = i + 1
+        print("\nPrises de vue terminées! Retour au menu principal\n")
     
 while choice != 4:
-    print("Bienvenue! Que souhaitez-vous faire ?\n")
+    print("Que souhaitez-vous faire ?\n")
     print("1. S'appairer avec l'appareil photo")
     print("2. Réaliser une prise de vue")
     print("3. Paramétrer une session de prise de vue avec un intervallomètre")
@@ -54,4 +82,6 @@ while choice != 4:
         intervalometer()
     if choice == 4:
         exit()
-    
+    if choice == 9:
+        debug = 1
+        print("Mode debug activé!\n")
