@@ -2,8 +2,16 @@ import requests # Module permettant de réaliser des requêtes HTTP
 import time # Module permettant d'utiliser la fonction sleep
 import re # Module permettant de faire des expressions régulières
 from ssdpy import SSDPClient # Module permettant de faire une découvert SSDP
+import uuid # Module permettant de construire un identifiant client stable à partir de la MAC
 
 hostname = "mac"
+# Identifiant du client envoyé dans la requête d'appairage (champ "value").
+# ATTENTION : ce n'est PAS l'UDN du boîtier. L'application officielle envoie un
+# identifiant propre au CLIENT, au format "4D454930-0100-1000-8001-<MAC>".
+# On le dérive de la MAC de la machine pour qu'il reste stable d'une exécution à
+# l'autre : si l'identifiant changeait à chaque lancement, le boîtier redemanderait
+# une validation manuelle à chaque connexion.
+client_id = "4D454930-0100-1000-8001-" + format(uuid.getnode(), "012X")
 choice = 0
 debug = 1
 
@@ -29,7 +37,8 @@ def peering(): # Cette fonction permet de faire l'appairage à l'appareil photo
         print("DEBUG -> Fonction peering : L'URI du document XML de description UPnP est: " + str(location))
         print("DEBUG -> Fonction peering : L'adresse IP de l'appareil photo est: " + camera_ip_address.group())
         print("DEBUG -> Fonction peering : L'UDN de l'appareil photo est: " + udn.group())
-    r = requests.get('http://' + camera_ip_address.group() + ':80/cam.cgi?mode=accctrl&type=req_acc&value=' + udn.group() + '&value2=' + hostname) # On fait la requête d'appairage
+        print("DEBUG -> Fonction peering : L'identifiant du client (value) est: " + client_id)
+    r = requests.get('http://' + camera_ip_address.group() + ':80/cam.cgi?mode=accctrl&type=req_acc&value=' + client_id + '&value2=' + hostname) # On fait la requête d'appairage (value = identifiant du client, pas l'UDN du boîtier)
     if "ok" in r.text:
         r = requests.get('http://' + camera_ip_address.group() + ':80/cam.cgi?mode=setsetting&type=device_name&value=' + hostname)
         if "ok" in r.text:
