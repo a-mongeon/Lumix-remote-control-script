@@ -16,6 +16,10 @@ client_id = "4D454930-0100-1000-8001-" + format(uuid.getnode(), "012X")
 choice = 0
 debug = 1
 TIMEOUT = 10 # Délai max (secondes) d'une requête vers le boîtier, pour ne pas bloquer indéfiniment
+camera_ip_address = None # Adresse IP du boîtier, renseignée seulement après un appairage réussi
+
+class CameraError(Exception): # Erreur réseau ou protocole lors d'un échange avec le boîtier
+    pass
 
 print("Bienvenue!\n")
 
@@ -29,13 +33,11 @@ def response_ok(text): # Vérifie proprement qu'une réponse du boîtier indique
     m = re.search(r'<result>\s*(.*?)\s*</result>', text, re.DOTALL)
     return bool(m) and m.group(1).strip() == "ok"
 
-def camera_get(url): # Requête HTTP vers le boîtier, avec timeout et gestion des erreurs réseau
+def camera_get(url): # Requête HTTP vers le boîtier, avec timeout ; lève CameraError en cas d'échec réseau
     try:
         return requests.get(url, timeout=TIMEOUT)
     except requests.exceptions.RequestException as e:
-        print("Erreur réseau lors de la requête au boîtier : " + str(e))
-        print("Vérifie que la machine est bien connectée au Wi-Fi de l'appareil photo.")
-        sys.exit()
+        raise CameraError("échec réseau (" + str(e) + ")")
 
 def ask_int(prompt): # Lit un entier au clavier, en redemandant tant que la saisie n'est pas valide
     while True:
@@ -44,6 +46,12 @@ def ask_int(prompt): # Lit un entier au clavier, en redemandant tant que la sais
         except ValueError:
             print("Merci d'entrer un nombre entier valide.")
 
+def require_paired(): # Vérifie qu'un appairage a eu lieu avant une commande qui a besoin de l'IP du boîtier
+    if camera_ip_address is None:
+        print("Appaire-toi d'abord avec l'appareil photo (option 1).\n")
+        return False
+    return True
+
 def ssdp(): # Cette fonction permet de faire la requête M-SEARCH via le protocole SSDP
     print("Découverte UPnP en cours...\n")
     client = SSDPClient()
@@ -51,40 +59,44 @@ def ssdp(): # Cette fonction permet de faire la requête M-SEARCH via le protoco
     for device in devices:
         if "Panasonic-UPnP-MW" in device.get("server"):
             return device.get("location")
-    print("Pas d'appareil Lumix/Panasonic détecté! Fermeture du script...\nMerci de vérifier que la machine est bien connectée au Wi-Fi de l'appareil photo et réessayer.")
-    sys.exit()
+    raise CameraError("aucun boîtier Lumix/Panasonic détecté — vérifie que la machine est connectée au Wi-Fi de l'appareil photo")
 
 def peering(): # Cette fonction permet de faire l'appairage à l'appareil photo
+    global camera_ip_address # On déclare la variable globale, qu'on ne renseignera qu'après un appairage confirmé
     location = str(ssdp())
-    global camera_ip_address # On déclare la variable camera_ip_address globale, pour s'en servir dans la fonction capture
-    camera_ip_address = re.search(r'(?<=http\:\/\/).*(?=\:\d)', location) # On utilise ici une expression régulière pour capturer l'adresse IP
+    match = re.search(r'(?<=http\:\/\/).*(?=\:\d)', location) # On capture l'adresse IP dans l'URI UPnP
+    if match is None:
+        print("Impossible d'extraire l'adresse IP du boîtier. Retour au menu principal.\n")
+        return
+    ip = match.group() # Chaîne locale tant que l'appairage n'est pas confirmé
     r = camera_get(location) # On fait une requête pour récupérer le document XML de description UPnP
-    udn = re.search(r'(?<=<UDN>uuid:).*(?=</UDN>)', r.text) # On utilise ici une expression régulière pour capturer l'UDN de l'appareil photo contenu dans le document XML de description UPnP
+    udn = re.search(r'(?<=<UDN>uuid:).*(?=</UDN>)', r.text) # On capture l'UDN de l'appareil photo dans le document XML de description UPnP
     if debug == 1:
         print("DEBUG -> Fonction peering : L'URI du document XML de description UPnP est: " + str(location))
-        print("DEBUG -> Fonction peering : L'adresse IP de l'appareil photo est: " + camera_ip_address.group())
-        print("DEBUG -> Fonction peering : L'UDN de l'appareil photo est: " + udn.group())
+        print("DEBUG -> Fonction peering : L'adresse IP de l'appareil photo est: " + ip)
+        print("DEBUG -> Fonction peering : L'UDN de l'appareil photo est: " + (udn.group() if udn else "(introuvable)"))
         print("DEBUG -> Fonction peering : L'identifiant du client (value) est: " + client_id)
-    r = camera_get('http://' + camera_ip_address.group() + ':80/cam.cgi?mode=accctrl&type=req_acc&value=' + client_id + '&value2=' + hostname) # On fait la requête d'appairage (value = identifiant du client, pas l'UDN du boîtier)
+    r = camera_get('http://' + ip + ':80/cam.cgi?mode=accctrl&type=req_acc&value=' + client_id + '&value2=' + hostname) # On fait la requête d'appairage (value = identifiant du client, pas l'UDN du boîtier)
     if "ok_under_research" in r.text: # Le boîtier a reçu la demande mais attend une validation manuelle
         print("Le boîtier attend une validation. Accepte la connexion sur l'écran de l'appareil photo, puis relance l'appairage.")
-        sys.exit()
-    if response_ok(r.text):
-        r = camera_get('http://' + camera_ip_address.group() + ':80/cam.cgi?mode=setsetting&type=device_name&value=' + hostname)
-        if response_ok(r.text):
-            print("Connexion réussie à l'appareil photo (" + camera_ip_address.group() + ") !\nRetour au menu principal\n")
-    else:
-        print("Connection error :\n" + r.text)
-        sys.exit()
+        return
+    if not response_ok(r.text):
+        raise CameraError("appairage refusé par le boîtier : " + r.text.strip())
+    r = camera_get('http://' + ip + ':80/cam.cgi?mode=setsetting&type=device_name&value=' + hostname)
+    if not response_ok(r.text):
+        raise CameraError("initialisation refusée par le boîtier : " + r.text.strip())
+    camera_ip_address = ip # On ne publie l'IP qu'une fois l'appairage réellement confirmé
+    print("Connexion réussie à l'appareil photo (" + camera_ip_address + ") !\nRetour au menu principal\n")
 
-def capture():
-    r = camera_get('http://' + camera_ip_address.group() + ':80/cam.cgi?mode=camcmd&value=capture')
-    if response_ok(r.text):
-        print("Capture réussie!")
-    else:
-        print("Capture échouée!")
+def capture(): # Déclenche une prise de vue ; renvoie True si le boîtier a accepté, False sinon. Peut lever CameraError (réseau)
+    if not require_paired():
+        return False
+    r = camera_get('http://' + camera_ip_address + ':80/cam.cgi?mode=camcmd&value=capture')
+    return response_ok(r.text)
 
 def intervalometer():
+    if not require_paired():
+        return
     time_period = ask_int("Sur combien de temps voulez-vous réaliser les prises de vue? (en secondes)\n")
     interval = ask_int("Sur quel intervalle de temps voulez-vous réaliser les prises de vue? (en secondes)\n")
     if interval <= 0:
@@ -99,14 +111,21 @@ def intervalometer():
     if choice != 1:
         print("Session annulée. Retour au menu principal.\n")
         return
+    reussies = 0
     i = 1
     while i <= iteration:
-        print("Prise de vue n°" + str(i) + " :")
-        capture()
+        try:
+            if capture():
+                reussies = reussies + 1
+                print("Prise de vue n°" + str(i) + "/" + str(iteration) + " : OK")
+            else:
+                print("Prise de vue n°" + str(i) + "/" + str(iteration) + " : refusée par le boîtier")
+        except CameraError as e: # Un échec réseau sur une pose ne doit pas tuer toute la session
+            print("Prise de vue n°" + str(i) + "/" + str(iteration) + " : " + str(e) + " — on continue")
         if i != iteration:
             time.sleep(interval)
         i = i + 1
-    print("\nPrises de vue terminées! Retour au menu principal\n")
+    print("\nTerminé : " + str(reussies) + "/" + str(iteration) + " prises réussies. Retour au menu principal\n")
     
 while choice != 4:
     print("Que souhaitez-vous faire ?\n")
@@ -115,14 +134,17 @@ while choice != 4:
     print("3. Paramétrer une session de prise de vue avec un intervallomètre")
     print("4. Quitter le programme\n")
     choice = ask_int("Choix ? (1, 2, 3 ou 4):\n")
-    if choice == 1:
-        peering()
-    if choice == 2:
-        capture()
-    if choice == 3:
-        intervalometer()
-    if choice == 4:
-        sys.exit()
-    if choice == 9:
-        debug = 1
-        print("Mode debug activé!\n")
+    try:
+        if choice == 1:
+            peering()
+        if choice == 2:
+            print("Capture réussie!" if capture() else "Capture échouée!")
+        if choice == 3:
+            intervalometer()
+        if choice == 4:
+            sys.exit()
+        if choice == 9:
+            debug = 1
+            print("Mode debug activé!\n")
+    except CameraError as e: # On revient au menu au lieu de planter
+        print("Erreur : " + str(e) + "\n")
